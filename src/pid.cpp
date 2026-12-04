@@ -1,3 +1,4 @@
+#include "steering_diagnostics.h"
 #include "pid.h"
 
 #include <math.h>
@@ -124,6 +125,13 @@ void PidController::setTunings(float kp, float ki, float kd) {
   kd_ = kd;
 }
 
+void PidController::setTuningsContinuous(float kp, float ki, float kd, float error) {
+  const float compensated = integralTerm_ + (kp_ - kp) * error;
+  integralTerm_ = clampf(compensated, integralMin_, integralMax_);
+  tuningContinuity_ += compensated - integralTerm_;
+  setTunings(kp, ki, kd);
+}
+
 void PidController::setOutputLimits(float minOutput, float maxOutput) {
   if (minOutput > maxOutput) {
     const float tmp = minOutput;
@@ -159,6 +167,7 @@ bool PidController::enabled() const {
 
 void PidController::reset() {
   integralTerm_ = 0.0f;
+  tuningContinuity_ = 0.0f;
   prevError_ = 0.0f;
   firstRun_ = true;
 }
@@ -181,6 +190,11 @@ float PidController::update(float error, float dtSeconds) {
   }
 
   float output = (kp_ * error) + integralTerm_ + (kd_ * derivative);
+  if (tuningContinuity_ != 0.0f) {
+    output += tuningContinuity_;
+    tuningContinuity_ *= 0.8f;
+    if (fabsf(tuningContinuity_) < 0.01f) tuningContinuity_ = 0.0f;
+  }
   output = clampf(output, outMin_, outMax_);
 
   prevError_ = error;
@@ -666,6 +680,7 @@ void taskPidControl(void* parameter) {
     const uint32_t notificationCount = ulTaskNotifyTake(pdTRUE, period);
     (void)notificationCount;
 
+    const int64_t executionStartUs = esp_timer_get_time();
     const uint32_t nowMicros = micros();
     float dtSeconds = computeDtSeconds(lastMicros, nowMicros);
     lastMicros = nowMicros;
@@ -792,6 +807,8 @@ void taskPidControl(void* parameter) {
     const bool shouldLog = cfg->log && (logInterval == 0 || (nowTicks - lastLog) >= logInterval);
 
     if (calibration.active) {
+      if (steeringDiagnosticProfilePending())
+        steeringDiagnosticTick(*cfg->controller, false, false, 0.0f, millis());
       if (rcSafetyLockActive) {
         stopCalibrationSession(calibration, cfg->controller);
         bridge_stop();
@@ -814,6 +831,14 @@ void taskPidControl(void* parameter) {
         mapRcValueToAngle(steeringCommand, calibrationData, cfg->centerDeg, cfg->spanDeg);
     runtimeSnapshot.targetDeg = targetDeg;
 
+    if (steeringDiagnosticProfilePending()) {
+      const bool eligible = piFresh && piSnapshot.driveEnabled && !piSnapshot.estop &&
+                            piSnapshot.brake == 0 && !rcSafetyLockActive && measuredDeg >= 0.0f;
+      const bool parked = piFresh && !piSnapshot.driveEnabled && piSnapshot.speedCmdCentiMps == 0;
+      steeringDiagnosticTick(*cfg->controller, eligible, parked,
+                             measuredDeg >= 0.0f ? computeAngleError(targetDeg, measuredDeg) : 0.0f,
+                             millis());
+    }
     bool skipControl = false;
     if (rcSafetyLockActive) {
       cfg->controller->reset();
@@ -837,6 +862,7 @@ void taskPidControl(void* parameter) {
     }
 
     float outputPercent = 0.0f;
+    int8_t appliedPwm = 0;
     float errorDeg = 0.0f;
 
     if (!skipControl) {
@@ -886,13 +912,13 @@ void taskPidControl(void* parameter) {
           enable_bridge_h();
           bridgeEnabled = true;
         }
-        bridge_turn_right(static_cast<uint8_t>(outputPercent));
+        appliedPwm = bridge_turn_right(static_cast<uint8_t>(outputPercent));
       } else {  // outputPercent < 0
         if (!bridgeEnabled) {
           enable_bridge_h();
           bridgeEnabled = true;
         }
-        bridge_turn_left(static_cast<uint8_t>(-outputPercent));
+        appliedPwm = -bridge_turn_left(static_cast<uint8_t>(-outputPercent));
       }
 
       if (shouldLog) {
@@ -934,9 +960,13 @@ void taskPidControl(void* parameter) {
 
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;
+    steeringDiagnosticSample(runtimeSnapshot, appliedPwm);
     publishPidRuntimeSnapshot(runtimeSnapshot);
 
     const int64_t iterationDurationUs = esp_timer_get_time() - iterationStartUs;
+    const uint32_t executionUs = iterationDurationUs - (executionStartUs - iterationStartUs);
+    steeringDiagnosticTiming(executionUs,
+                             notificationCount != 1 || executionUs > expectedPeriodUs);
     if (cfg->log && iterationDurationUs > 4000) {
       if ((nowTicks - lastRuntimeWarningTick) >= runtimeWarningCooldown) {
         String perf;

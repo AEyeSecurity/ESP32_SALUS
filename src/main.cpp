@@ -1,3 +1,4 @@
+#include "steering_diagnostics.h"
 #include <Arduino.h>
 #include "ota_telnet.h"
 #include "fs_ia6.h"
@@ -283,6 +284,7 @@ void setup() {
   systemDiagInit();
 
   g_pidController.setTunings(PID_KP, PID_KI, PID_KD);
+  steeringDiagnosticLoad(g_pidController);
   g_pidController.setOutputLimits(-100.0f, 100.0f);
   g_pidController.setIntegralLimits(-PID_INTEGRAL_LIMIT, PID_INTEGRAL_LIMIT);
   g_pidController.reset();
@@ -371,5 +373,14 @@ void setup() {
 }
 
 void loop() {
+  if (steeringDiagnosticPersistencePending()) {
+    PiCommsRxSnapshot command{};
+    HallSpeedSnapshot hall{};
+    const bool parked = piCommsGetRxSnapshot(command) && command.hasFrame &&
+                        xTaskGetTickCount() - command.lastFrameTick <= pdMS_TO_TICKS(120) &&
+                        !command.driveEnabled && command.speedCmdCentiMps == 0 &&
+                        hallSpeedGetSnapshot(hall) && hall.driverReady && fabsf(hall.speedMps) < 0.025f;
+    steeringDiagnosticPersist(parked);
+  }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

@@ -108,7 +108,7 @@ static uint32_t duty_from_percent(uint8_t dutyPercent) {
   return (uint32_t)((dutyPercent * ((1 << LEDC_RESOLUTION) - 1)) / 100);
 }
 
-void bridge_turn_left(uint8_t dutyPercent) {
+uint8_t bridge_turn_left(uint8_t dutyPercent) {
   if (bridge_limit_left_active()) {
     bridge_stop();
     const uint32_t nowMs = millis();
@@ -117,15 +117,16 @@ void bridge_turn_left(uint8_t dutyPercent) {
       broadcastIf(true, msg);
       lastLeftBlockLogMs = nowMs;
     }
-    return;
+    return 0;
   }
   // Left: apply PWM to LEFT channel, ensure RIGHT channel is 0
   uint32_t duty = duty_from_percent(dutyPercent);
   ledcWrite(RIGHT_LEDC_CHANNEL, 0);
   ledcWrite(LEFT_LEDC_CHANNEL, duty);
+  return dutyPercent;
 }
 
-void bridge_turn_right(uint8_t dutyPercent) {
+uint8_t bridge_turn_right(uint8_t dutyPercent) {
   if (bridge_limit_right_active()) {
     bridge_stop();
     const uint32_t nowMs = millis();
@@ -134,12 +135,13 @@ void bridge_turn_right(uint8_t dutyPercent) {
       broadcastIf(true, msg);
       lastRightBlockLogMs = nowMs;
     }
-    return;
+    return 0;
   }
   // Right: apply PWM to RIGHT channel, ensure LEFT channel is 0
   uint32_t duty = duty_from_percent(dutyPercent);
   ledcWrite(LEFT_LEDC_CHANNEL, 0);
   ledcWrite(RIGHT_LEDC_CHANNEL, duty);
+  return dutyPercent;
 }
 
 void bridge_stop() {
