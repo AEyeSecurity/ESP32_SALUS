@@ -166,3 +166,29 @@ El UART mantiene exclusivamente los contratos de comando `0xAA` y telemetría de
 control `0x55`, sin cambio de versión, tamaños, CRC ni unidades. La Jetson mide
 la batería con su backend BMS RS485/USB. Los consumidores ADC antiguos quedan
 sin mediciones; deben usar la nueva fuente externa.
+
+## Diagnóstico de dirección v1
+
+Las tramas de control y telemetría conservan el formato y la cadencia. Cada
+solicitud AA F1 ocupa 26 bytes y cada respuesta F2 ocupa 25. Tras el marcador, cada byte del
+cuerpo se codifica como dos nibbles 0x60..0x6F, alto primero. El cuerpo consta
+de operación 0x10 | opcode, ticket uint16 little-endian, ocho bytes de carga
+y CRC-8 con el algoritmo anterior. La respuesta se encola después de la
+telemetría de control, como máximo una vez cada 250 ms con el TX libre.
+
+| Opcode | Operación |
+|---|---|
+| 0 | Estado. Resultado, estado de captura, cantidad, índice de disparo, ciclo LE16, resultado de perfil y ensayo activo. |
+| 1, 2, 4 | Armar con máscara (bit 0 neutro, bit 1 inversión), disparar o desarmar. |
+| 3 | Leer índice de muestra. Ciclo LE16, objetivo y medición en centésimas de grado AS5600, PWM firmado y flags. FFFF indica medición inválida. Bit 7 indica índice inválido. |
+| 5, 10 | Leer ganancias activas o ganancias al disparo. Resultado, Kp/Ki/Kd LE16 en centésimas y flag de ensayo en lectura activa. |
+| 6, 7, 9 | Ensayar (0 Kp, 1 Ki; delta firmado en %, duración en segundos), revertir o renovar latido. |
+| 8 | Guardar el último perfil ensayado y ya revertido, con tracción inhibida y velocidad cero. |
+| 11 | Revisión de imagen, ocho caracteres hexadecimales. |
+| 12 | Medir ejecución del PID. Carga 0 inicia y 1 termina. Devuelve resultado, ciclos, vencimientos, máximo en µs y cubeta p99 de 100 µs. La cubeta 63 es abierta. |
+
+Resultados 0 aceptado, 1 inválido, 2 ocupado, 3 no disponible. Confirmar cambios
+encolados con estado. El ensayo se revierte al perder elegibilidad, superar
+dos segundos sin latido o vencer su plazo. El guardado usa un registro NVS
+separado y deja intacta la calibración física. Sin perfil guardado rigen las
+ganancias de arranque habituales.

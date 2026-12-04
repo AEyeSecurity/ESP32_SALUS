@@ -14,8 +14,8 @@ void disable_bridge_h();
 
 // Giro: dutyPercent en 0..100 (%). No habilita automaticamente el enable_pin;
 // el usuario debe llamar a enable_bridge_h() antes de usar estos.
-void bridge_turn_left(uint8_t dutyPercent);
-void bridge_turn_right(uint8_t dutyPercent);
+uint8_t bridge_turn_left(uint8_t dutyPercent);
+uint8_t bridge_turn_right(uint8_t dutyPercent);
 
 // Detiene cualquier salida PWM (poniendo duty a 0)
 void bridge_stop();

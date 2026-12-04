@@ -15,6 +15,7 @@ class PidController {
   PidController();
 
   void setTunings(float kp, float ki, float kd);
+  void setTuningsContinuous(float kp, float ki, float kd, float error);
   void setOutputLimits(float minOutput, float maxOutput);
   void setIntegralLimits(float minIntegral, float maxIntegral);
   void setEnabled(bool enabled);
@@ -36,6 +37,7 @@ class PidController {
   float outMin_;
   float outMax_;
   float integralTerm_;
+  float tuningContinuity_ = 0.0f;
   float integralMin_;
   float integralMax_;
   float prevError_;

@@ -1,3 +1,4 @@
+#include "steering_diagnostics.h"
 #include "pi_comms.h"
 
 #include <array>
@@ -695,6 +696,8 @@ void taskPiCommsRx(void* parameter) {
     wakeTimeoutTicks = 1;
   }
   FrameParser parser;
+  uint8_t diagnostic[kSteeringWireSize]{};
+  size_t diagnosticIndex = 0;
   const TaskHandle_t selfHandle = xTaskGetCurrentTaskHandle();
   int64_t lastIterationStartUs = esp_timer_get_time();
 
@@ -736,6 +739,25 @@ void taskPiCommsRx(void* parameter) {
 
     if (len > 0) {
       for (int i = 0; i < len; ++i) {
+        const uint8_t byte = chunk[i];
+        if (diagnosticIndex != 0) {
+          if ((byte & 0xf0) == 0x60) {
+            diagnostic[diagnosticIndex++] = byte;
+            if (diagnosticIndex == kSteeringWireSize) {
+              steeringDiagnosticRequest(diagnostic, millis());
+              diagnosticIndex = 0;
+            }
+            continue;
+          }
+          diagnosticIndex = 0;
+        }
+        // A maintenance request begins with the legacy synchronizer and an
+        // invalid legacy version. This also isolates it from truncated motion frames.
+        if (parser.index == 1 && byte == kSteeringRequestHeader) {
+          parser.reset();
+          diagnostic[diagnosticIndex++] = byte;
+          continue;
+        }
         bool malformed = false;
         uint8_t frame[kRxFrameSize]{};
         const bool complete = parser.feed(chunk[i], frame, malformed);
@@ -860,7 +882,16 @@ void taskPiCommsTx(void* parameter) {
       frame[6] = brakePercent;
       frame[7] = crc8_maxim(frame, kTxFrameSize - 1);
 
-      uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));
+      uint8_t diagnosticResponse[kSteeringWireSize];
+      if (steeringDiagnosticReplyPending() && uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK &&
+          steeringDiagnosticResponse(diagnosticResponse, millis())) {
+        uint8_t combined[kTxFrameSize + kSteeringWireSize];
+        std::memcpy(combined, frame, kTxFrameSize);
+        std::memcpy(combined + kTxFrameSize, diagnosticResponse, kSteeringWireSize);
+        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
+      } else {
+        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));
+      }
       const TickType_t nowTick = xTaskGetTickCount();
       const uint32_t txTimestampUs = micros();
       telemetryTxSequence++;

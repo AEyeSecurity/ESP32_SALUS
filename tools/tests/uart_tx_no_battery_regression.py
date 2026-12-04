@@ -34,6 +34,7 @@ def main():
 #include <cstddef>
 #include <vector>
 #include <array>
+#include <cstring>
 using TickType_t = uint32_t;
 constexpr int portTICK_PERIOD_MS = 1;
 constexpr TickType_t pdMS_TO_TICKS(int value) { return value; }
@@ -44,6 +45,19 @@ constexpr uint8_t kHeaderTx = 0x55;
 constexpr size_t kTxFrameSize = 8;
 bool g_initialized = true;
 uint32_t ticks = 0;
+bool diagnostics = false;
+unsigned diagnosticFrames = 0;
+constexpr size_t kSteeringWireSize = 25;
+constexpr int ESP_OK = 0;
+uint32_t millis() { return ticks; }
+bool steeringDiagnosticReplyPending() { return diagnostics; }
+int uart_wait_tx_done(int, int) { return ticks % 500 == 0 ? 1 : ESP_OK; }
+bool steeringDiagnosticResponse(uint8_t (&frame)[kSteeringWireSize], uint32_t now) {
+    if (now % 250 != 0) return false;
+    frame[0] = 0xF2;
+    for (size_t i = 1; i < kSteeringWireSize; ++i) frame[i] = 0x60;
+    return true;
+}
 std::vector<std::array<uint8_t, 8>> frames;
 TickType_t xTaskGetTickCount() { return ticks; }
 int64_t esp_timer_get_time() { return ticks * 1000; }
@@ -64,7 +78,11 @@ void logHallTelemetryTrace(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, u
 void logTxFrame(const PiCommsConfig&, uint8_t, uint16_t, int16_t, uint8_t, TickType_t) {}
 void systemDiagReportLoop(SystemDiagTaskId, uint32_t, uint32_t, bool, bool) {}
 int uart_write_bytes(int, const char* data, size_t size) {
-    assert(size == 8);
+    assert(size == 8 || (diagnostics && size == 33));
+    if (size == 33) {
+        assert(static_cast<uint8_t>(data[8]) == 0xF2);
+        ++diagnosticFrames;
+    }
     std::array<uint8_t, 8> frame{};
     for (size_t i = 0; i < 8; ++i) frame[i] = static_cast<uint8_t>(data[i]);
     frames.push_back(frame);
@@ -103,6 +121,13 @@ int main() {
                 remainder ^= uint64_t{0x131} << (bit - 8);
         assert(f[7] == remainder);
     }
+    const auto baseline = frames;
+    frames.clear();
+    ticks = 0;
+    diagnostics = true;
+    try { taskPiCommsTx(&cfg); } catch (const Done&) {}
+    assert(frames == baseline);
+    assert(diagnosticFrames == 4);
 }
 '''
     with tempfile.TemporaryDirectory(prefix='esp32-uart-regression-') as directory:
@@ -113,7 +138,7 @@ int main() {
         subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                         str(path / 'check.cpp'), '-o', str(path / 'check')], check=True)
         subprocess.run([str(path / 'check')], check=True)
-    print('PASS: 200 TX cycles; only 0x55 frames, valid CRC, preserved sentinels and status bytes')
+    print('PASS: 200 TX cycles; identical control frames with diagnostics off/on and busy-TX deferral')
 
 
 if __name__ == '__main__':
