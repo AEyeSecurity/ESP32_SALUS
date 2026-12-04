@@ -680,7 +680,6 @@ void taskPidControl(void* parameter) {
     const uint32_t notificationCount = ulTaskNotifyTake(pdTRUE, period);
     (void)notificationCount;
 
-    const int64_t executionStartUs = esp_timer_get_time();
     const uint32_t nowMicros = micros();
     float dtSeconds = computeDtSeconds(lastMicros, nowMicros);
     lastMicros = nowMicros;
@@ -963,8 +962,9 @@ void taskPidControl(void* parameter) {
     steeringDiagnosticSample(runtimeSnapshot, appliedPwm);
     publishPidRuntimeSnapshot(runtimeSnapshot);
 
-    const int64_t iterationDurationUs = esp_timer_get_time() - iterationStartUs;
-    const uint32_t executionUs = iterationDurationUs - (executionStartUs - iterationStartUs);
+    const int64_t endUs = esp_timer_get_time();
+    const int64_t iterationDurationUs = endUs - iterationStartUs;
+    const uint32_t executionUs = static_cast<uint32_t>(endUs) - nowMicros;
     steeringDiagnosticTiming(executionUs,
                              notificationCount != 1 || executionUs > expectedPeriodUs);
     if (cfg->log && iterationDurationUs > 4000) {
