@@ -1,3 +1,4 @@
+#include "uart_estop_latch.h"
 #include "quad_functions.h"
 
 #include <freertos/FreeRTOS.h>
@@ -1231,6 +1232,7 @@ void taskQuadDriveControl(void* parameter) {
   initialRuntime.relayEnergized = false;
   setDriveRuntimeSnapshot(initialRuntime);
 
+  UartEstopLatch uartEstopLatch;
   for (;;) {
     const int64_t iterationStartUs = esp_timer_get_time();
     const uint32_t notificationCount = ulTaskNotifyTake(pdTRUE, period);
@@ -1297,13 +1299,15 @@ void taskQuadDriveControl(void* parameter) {
     const bool piFresh =
         piDriverReady && piSnapshot.hasFrame && piAgeValid && piAgeTicks <= kPiSnapshotFreshTicks;
 
+    const bool piEstopActive = uartEstopLatch.update(piFresh, piSnapshot.estop);
+
     bool speedTargetOverrideEnabled = false;
     float speedTargetOverrideMps = 0.0f;
     quadDriveGetSpeedTargetOverride(speedTargetOverrideEnabled, speedTargetOverrideMps);
     bool pwmOverrideEnabled = false;
     int pwmOverridePercent = 0;
     quadDriveGetPwmOverride(pwmOverrideEnabled, pwmOverridePercent);
-    if (rcSafetyLockActive) {
+    if (rcSafetyLockActive || piEstopActive) {
       speedTargetOverrideEnabled = false;
       speedTargetOverrideMps = 0.0f;
       pwmOverrideEnabled = false;
@@ -1320,12 +1324,11 @@ void taskQuadDriveControl(void* parameter) {
     bool commandFromPi = false;
     bool commandFromPwmOverride = false;
     bool throttleInhibit = false;
-    const bool piEstopActive = piFresh && piSnapshot.estop;
-    const uint8_t piBrakePercent = piFresh ? (piEstopActive ? 100u : piSnapshot.brake) : 0u;
+    const uint8_t piBrakePercent = piEstopActive ? 100u : (piFresh ? piSnapshot.brake : 0u);
     const bool piBrakeActive = piFresh && !piEstopActive && (piBrakePercent > 0u);
     const bool piDriveEnabled = piFresh && piSnapshot.driveEnabled;
     const bool piSpeedPidRequested = piDriveEnabled && !piEstopActive && !piBrakeActive;
-    const bool piBlocksRc = piFresh && (piDriveEnabled || piBrakeActive || piEstopActive);
+    const bool piBlocksRc = piEstopActive || piDriveEnabled || piBrakeActive;
     const bool rcAuthorityAllowed = !rcSafetyLockActive && !speedTargetOverrideEnabled && !piBlocksRc;
     const bool rcAllowedWithPiPassive = piFresh && !piBlocksRc && !speedTargetOverrideEnabled;
     const bool rcBlockedByPi = piFresh && piBlocksRc && !speedTargetOverrideEnabled;
